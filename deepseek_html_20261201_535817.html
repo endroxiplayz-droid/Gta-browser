@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Mini GTA 3D</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; overflow: hidden; background: #111; font-family: 'Arial', sans-serif; user-select: none; touch-action: none; }
+  canvas { display: block; }
+  #hud {
+    position: absolute; top: 10px; left: 10px; color: white;
+    text-shadow: 2px 2px 0 #000; font-size: 16px; pointer-events: none; z-index: 10;
+  }
+  #hud > div { margin-bottom: 6px; }
+  #bar { width: 200px; height: 14px; background: #500; border: 2px solid #000; }
+  #barFill { height: 100%; width: 100%; background: linear-gradient(#f55, #a00); transition: width 0.15s; }
+  #mission {
+    position: absolute; bottom: 15px; left: 50%; transform: translateX(-50%);
+    color: #ff0; font-size: 15px; text-shadow: 2px 2px 0 #000;
+    background: rgba(0,0,0,0.7); padding: 8px 16px; border-radius: 4px;
+    border: 1px solid #ff0; pointer-events: none; max-width: 90vw; text-align: center; z-index: 10;
+  }
+  #loading {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: #111; color: #fff; font-size: 24px; z-index: 100;
+  }
+  #gameOver {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    flex-direction: column; background: rgba(50,0,0,0.7); z-index: 20;
+  }
+  #gameOver h1 { color: #e33; font-size: 80px; margin: 0; text-shadow: 4px 4px 0 #000; letter-spacing: 8px; }
+  #gameOver p { color: #fff; font-size: 22px; text-shadow: 2px 2px 0 #000; }
+  #gameOver button {
+    margin-top: 10px; padding: 12px 32px; font-size: 20px; background: #e33;
+    color: #fff; border: 3px solid #000; cursor: pointer; font-weight: bold;
+  }
+
+  /* Touch controls */
+  #touchControls { position: absolute; inset: 0; pointer-events: none; display: none; z-index: 10; }
+  #touchControls.active { display: block; }
+  #joystick {
+    position: absolute; bottom: 30px; left: 30px;
+    width: 140px; height: 140px; border-radius: 50%;
+    background: rgba(255,255,255,0.15); border: 3px solid rgba(255,255,255,0.4);
+    pointer-events: auto; touch-action: none;
+  }
+  #stick {
+    position: absolute; top: 50%; left: 50%;
+    width: 60px; height: 60px; border-radius: 50%;
+    background: rgba(255,255,255,0.5); border: 3px solid #fff;
+    transform: translate(-50%, -50%);
+  }
+  #shootBtn, #enterBtn {
+    position: absolute; bottom: 60px; width: 90px; height: 90px; border-radius: 50%;
+    background: rgba(255,50,50,0.5); border: 3px solid #fff; color: white;
+    font-size: 14px; font-weight: bold; pointer-events: auto; touch-action: none;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #shootBtn { right: 30px; }
+  #enterBtn { right: 140px; bottom: 130px; width: 70px; height: 70px; background: rgba(50,150,255,0.5); font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="loading">Loading 3D Map...</div>
+<div id="hud">
+  <div>Health <div id="bar"><div id="barFill"></div></div></div>
+  <div>💵 $<span id="cash">0</span></div>
+  <div>⭐ Wanted: <span id="stars">☆☆☆☆☆</span></div>
+</div>
+<div id="mission">Find the yellow marker</div>
+<div id="gameOver">
+  <h1>WASTED</h1>
+  <p>Final cash: $<span id="finalCash">0</span></p>
+  <button id="restartBtn">RESTART</button>
+</div>
+<div id="touchControls">
+  <div id="joystick"><div id="stick"></div></div>
+  <div id="shootBtn">FIRE</div>
+  <div id="enterBtn">ENTER</div>
+</div>
+
+<!-- Import Three.js and GLTFLoader -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// ==================== SETUP ====================
+const isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+if (isTouch) document.getElementById('touchControls').classList.add('active');
+
+// Three.js Scene
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87CEEB); // Sky blue
+scene.fog = new THREE.Fog(0x87CEEB, 500, 1500);
+
+// Camera (top-down high angle)
+const camera = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 5000);
+const cameraHeight = 120;
+const cameraAngle = 45; // degrees
+const cameraDistance = 100; // distance behind player
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// Lighting
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+scene.add(ambientLight);
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+dirLight.position.set(500, 1000, 500);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.width = 2048;
+dirLight.shadow.mapSize.height = 2048;
+dirLight.shadow.camera.near = 0.5;
+dirLight.shadow.camera.far = 2500;
+dirLight.shadow.camera.left = -1000;
+dirLight.shadow.camera.right = 1000;
+dirLight.shadow.camera.top = 1000;
+dirLight.shadow.camera.bottom = -1000;
+scene.add(dirLight);
+
+// World settings
+const WORLD_SIZE = 1000; 
+const WORLD_CENTER = new THREE.Vector3(0, 0, 0);
+
+// ==================== SOUND ====================
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+const actx = new AudioCtx();
+function playTone(freq, dur, type='square', vol=0.1, slideTo=null) {
+  if (actx.state === 'suspended') actx.resume();
+  const o = actx.createOscillator();
+  const g = actx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, actx.currentTime);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, actx.currentTime + dur);
+  g.gain.setValueAtTime(vol, actx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
+  o.connect(g); g.connect(actx.destination);
+  o.start(); o.stop(actx.currentTime + dur);
+}
+function playShot() { playTone(220, 0.08, 'square', 0.08, 60); }
+function playPickup() { playTone(880, 0.1, 'sine', 0.15, 1200); setTimeout(()=>playTone(1320,0.1,'sine',0.12),60); }
+function playHit() { playTone(120, 0.15, 'sawtooth', 0.12, 50); }
+function playSiren() { playTone(700, 0.3, 'sine', 0.08, 900); setTimeout(()=>playTone(900,0.3,'sine',0.08,700), 300); }
+function playEngine() { playTone(80, 0.05, 'sawtooth', 0.03); }
+
+// ==================== ASSETS ====================
+const loader = new GLTFLoader();
+const MAP_URL = 'https://raw.githubusercontent.com/endroxiplayz-droid/Gta-browser/main/Mapgta5.glb';
+let mapLoaded = false;
+
+loader.load(MAP_URL, (gltf) => {
+  const map = gltf.scene;
+  
+  // Center the map and adjust scale
+  const box = new THREE.Box3().setFromObject(map);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  
+  // Scale map so its largest dimension is ~2000 units
+  const maxDim = Math.max(size.x, size.z);
+  const scale = 2000 / maxDim;
+  map.scale.set(scale, scale, scale);
+  
+  // Center at origin, and sit on ground (y=0)
+  map.position.x = -center.x * scale;
+  map.position.z = -center.z * scale;
+  map.position.y = -box.min.y * scale;
+  
+  map.traverse(child => {
+    if (child.isMesh) {
+      child.castShadow = true;
+      child.receiveShadow = true;
+      // Fix textures if needed
+      if (child.material) {
+        child.material.needsUpdate = true;
+      }
+    }
+  });
+  
+  scene.add(map);
+  mapLoaded = true;
+  document.getElementById('loading').style.display = 'none';
+  
+  // Spawn player after map loads
+  initGame();
+  
+}, undefined, (error) => {
+  console.error('Error loading map:', error);
+  document.getElementById('loading').innerText = 'Error loading map. Check console.';
+});
+
+// ==================== PLAYER & ENTITIES ====================
+const player = {
+  pos: new THREE.Vector3(0, 1, 0),
+  vel: new THREE.Vector3(),
+  angle: 0,
+  radius: 1.5,
+  health: 100, cash: 0, wanted: 0,
+  maxSpeed: 20, accel: 1.5, friction: 0.92,
+  shootCooldown: 0, inCar: null
+};
+
+const cars = [];
+const npcs = [];
+const cops = [];
+const bullets = [];
+let mission = { pos: new THREE.Vector3(50, 0, 50), active: true };
+
+// Helper to get random position on map
+function getRandomPos() {
+  const a = Math.random() * Math.PI * 2;
+  const r = Math.random() * 800; // Stay within map bounds
+  return new THREE.Vector3(Math.cos(a)*r, 0, Math.sin(a)*r);
+}
+
+// 3D Visuals
+const playerMesh = new THREE.Mesh(
+  new THREE.CylinderGeometry(1.5, 1.5, 4, 8),
+  new THREE.MeshStandardMaterial({ color: 0x4af })
+);
+playerMesh.castShadow = true;
+playerMesh.position.copy(player.pos);
+scene.add(playerMesh);
+
+// Gun visual
+const gunMesh = new THREE.Mesh(
+  new THREE.BoxGeometry(4, 0.8, 0.8),
+  new THREE.MeshStandardMaterial({ color: 0x333 })
+);
+gunMesh.position.set(1.5, 1, 0);
+playerMesh.add(gunMesh);
+
+// Mission Marker
+const missionMesh = new THREE.Mesh(
+  new THREE.CylinderGeometry(5, 5, 10, 16),
+  new THREE.MeshStandardMaterial({ color: 0xff0, transparent: true, opacity: 0.5, emissive: 0xff0, emissiveIntensity: 0.5 })
+);
+missionMesh.position.copy(mission.pos);
+missionMesh.position.y = 5;
+scene.add(missionMesh);
+
+function initGame() {
+  // Spawn NPCs
+  for (let i = 0; i < 20; i++) spawnNPC();
+  // Spawn Cars
+  for (let i = 0; i < 15; i++) spawnCar();
+  
+  // Start loop
+  requestAnimationFrame(loop);
+}
+
+function spawnNPC() {
+  const pos = getRandomPos();
+  const mesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.2, 1.2, 3, 6),
+    new THREE.MeshStandardMaterial({ color: new THREE.Color(`hsl(${Math.random()*360}, 60%, 50%)`) })
+  );
+  mesh.castShadow = true;
+  mesh.position.copy(pos);
+  scene.add(mesh);
+  
+  npcs.push({
+    mesh, pos, angle: Math.random()*Math.PI*2,
+    maxSpeed: 4 + Math.random()*4,
+    health: 50, wanderTimer: 0, radius: 1.2
+  });
+}
+
+function spawnCar() {
+  const pos = getRandomPos();
+  const group = new THREE.Group();
+  
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(8, 3, 4),
+    new THREE.MeshStandardMaterial({ color: new THREE.Color(`hsl(${Math.random()*360}, 60%, 45%)`) })
+  );
+  body.castShadow = true;
+  body.position.y = 1.5;
+  group.add(body);
+  
+  const roof = new THREE.Mesh(
+    new THREE.BoxGeometry(4, 2, 3.5),
+    new THREE.MeshStandardMaterial({ color: 0x222 })
+  );
+  roof.position.set(-1, 3.5, 0);
+  roof.castShadow = true;
+  group.add(roof);
+  
+  group.position.copy(pos);
+  scene.add(group);
+  
+  cars.push({
+    mesh: group, pos, angle: Math.random()*Math.PI*2,
+    speed: 0, maxSpeed: 30, radius: 4,
+    driver: 'npc'
+  });
+}
+
+function spawnCop() {
+  const pos = getRandomPos().add(player.pos).multiplyScalar(0.5); // Spawn between center and player
+  const mesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.3, 1.3, 3.2, 6),
+    new THREE.MeshStandardMaterial({ color: 0x2a4d9c })
+  );
+  mesh.castShadow = true;
+  mesh.position.copy(pos);
+  scene.add(mesh);
+  
+  cops.push({
+    mesh, pos, angle: 0, health: 60, maxSpeed: 8,
+    shootCooldown: 60 + Math.random()*60, radius: 1.3
+  });
+}
+
+// ==================== INPUT ====================
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === ' ') e.preventDefault();
+  if (e.key.toLowerCase() === 'e') tryEnterExitCar();
+});
+addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+let mouseX = 0, mouseY = 0, mouseDown = false;
+const raycaster = new THREE.Raycaster();
+const mouseVec = new THREE.Vector2();
+
+addEventListener('mousemove', e => {
+  mouseX = e.clientX; mouseY = e.clientY;
+  mouseVec.x = (mouseX / innerWidth) * 2 - 1;
+  mouseVec.y = -(mouseY / innerHeight) * 2 + 1;
+});
+
+addEventListener('mousedown', e => {
+  if (actx.state === 'suspended') actx.resume();
+  if (e.button === 0) { mouseDown = true; if (!player.inCar) shootPlayer(); }
+});
+addEventListener('mouseup', () => mouseDown = false);
+
+function shootPlayer() {
+  if (player.shootCooldown > 0) return;
+  player.shootCooldown = 10;
+  
+  // Raycast to find where mouse points on ground plane (y=0)
+  raycaster.setFromCamera(mouseVec, camera);
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const intersect = new THREE.Vector3();
+  raycaster.ray.intersectPlane(plane, intersect);
+  
+  const dir = intersect.clone().sub(player.pos).normalize();
+  dir.y = 0; // Keep bullets flat
+  
+  const bulletMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(0.5, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xff0 })
+  );
+  bulletMesh.position.copy(player.pos).addScaledVector(dir, 3);
+  scene.add(bulletMesh);
+  
+  bullets.push({
+    mesh: bulletMesh, pos: bulletMesh.position.clone(),
+    vel: dir.multiplyScalar(40), life: 60, friendly: true
+  });
+  
+  playShot();
+}
+
+function tryEnterExitCar() {
+  if (player.inCar) {
+    // Exit
+    const car = player.inCar;
+    player.pos.copy(car.pos).add(new THREE.Vector3(Math.cos(car.angle+Math.PI/2)*6, 0, Math.sin(car.angle+Math.PI/2)*6));
+    car.driver = 'npc';
+    car.speed = 0;
+    player.inCar = null;
+    player.vel.set(0,0,0);
+    playTone(400, 0.1, 'square', 0.08);
+  } else {
+    // Enter
+    let best = null, bestD = 10;
+    for (const car of cars) {
+      const d = car.pos.distanceTo(player.pos);
+      if (d < bestD) { bestD = d; best = car; }
+    }
+    if (best) {
+      player.inCar = best;
+      best.driver = 'player';
+      player.pos.copy(best.pos);
+      player.vel.set(0,0,0);
+      playTone(600, 0.15, 'square', 0.08);
+    }
+  }
+}
+
+// Touch controls logic
+let joyActive = false, joyId = null, joyDelta = { x: 0, y: 0 };
+let touchShoot = false;
+const joyEl = document.getElementById('joystick');
+const stickEl = document.getElementById('stick');
+
+if (isTouch) {
+  joyEl.addEventListener('touchstart', e => {
+    e.preventDefault();
+    if (actx.state === 'suspended') actx.resume();
+    const t = e.changedTouches[0];
+    joyId = t.identifier;
+    joyActive = true;
+  });
+  joyEl.addEventListener('touchmove', e => {
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      if (t.identifier !== joyId) continue;
+      const rect = joyEl.getBoundingClientRect();
+      let dx = t.clientX - (rect.left + rect.width/2);
+      let dy = t.clientY - (rect.top + rect.height/2);
+      const max = 50;
+      const d = Math.hypot(dx, dy);
+      if (d > max) { dx = dx/d*max; dy = dy/d*max; }
+      joyDelta = { x: dx/max, y: dy/max };
+      stickEl.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+    }
+  });
+  const joyEnd = e => {
+    for (const t of e.changedTouches) {
+      if (t.identifier !== joyId) continue;
+      joyActive = false; joyId = null; joyDelta = { x: 0, y: 0 };
+      stickEl.style.transform = 'translate(-50%, -50%)';
+    }
+  };
+  joyEl.addEventListener('touchend', joyEnd);
+  joyEl.addEventListener('touchcancel', joyEnd);
+
+  const fireBtn = document.getElementById('shootBtn');
+  fireBtn.addEventListener('touchstart', e => {
+    e.preventDefault();
+    if (actx.state === 'suspended') actx.resume();
+    touchShoot = true;
+    if (!player.inCar) {
+      // Auto-aim in direction of movement for touch
+      const forward = new THREE.Vector3(Math.cos(player.angle), 0, Math.sin(player.angle));
+      shootPlayerInDirection(forward);
+    }
+  });
+  fireBtn.addEventListener('touchend', () => touchShoot = false);
+  fireBtn.addEventListener('touchcancel', () => touchShoot = false);
+
+  document.getElementById('enterBtn').addEventListener('touchstart', e => {
+    e.preventDefault(); tryEnterExitCar();
+  });
+}
+
+function shootPlayerInDirection(dir) {
+  if (player.shootCooldown > 0) return;
+  player.shootCooldown = 10;
+  dir.y = 0; dir.normalize();
+  const bulletMesh = new THREE.Mesh(new THREE.SphereGeometry(0.5, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff0 }));
+  bulletMesh.position.copy(player.pos).addScaledVector(dir, 3);
+  scene.add(bulletMesh);
+  bullets.push({ mesh: bulletMesh, pos: bulletMesh.position.clone(), vel: dir.multiplyScalar(40), life: 60, friendly: true });
+  playShot();
+}
+
+// ==================== UPDATE ====================
+let sirenTimer = 0;
+
+function update() {
+  if (player.shootCooldown > 0) player.shootCooldown--;
+  if (mouseDown && !player.inCar) shootPlayer();
+  if (touchShoot && !player.inCar && player.shootCooldown <= 0) {
+    const forward = new THREE.Vector3(Math.cos(player.angle), 0, Math.sin(player.angle));
+    shootPlayerInDirection(forward);
+  }
+
+  // Movement input
+  let ix = 0, iy = 0;
+  if (keys['w'] || keys['arrowup']) iy -= 1;
+  if (keys['s'] || keys['arrowdown']) iy += 1;
+  if (keys['a'] || keys['arrowleft']) ix -= 1;
+  if (keys['d'] || keys['arrowright']) ix += 1;
+  if (joyActive) { ix += joyDelta.x; iy += joyDelta.y; }
+  const inLen = Math.hypot(ix, iy);
+  if (inLen > 1) { ix /= inLen; iy /= inLen; }
+
+  if (player.inCar) {
+    // DRIVING
+    const car = player.inCar;
+    const throttle = iy < -0.3 ? 1 : iy > 0.3 ? -1 : 0;
+    const steer = ix < -0.3 ? -1 : ix > 0.3 ? 1 : 0;
+    
+    car.angle += steer * 0.04 * Math.min(1, Math.abs(car.speed)/10) * Math.sign(car.speed || 1);
+    
+    if (throttle) car.speed += throttle * 0.8;
+    else car.speed *= 0.97;
+    car.speed = Math.max(-10, Math.min(car.maxSpeed, car.speed));
+    
+    car.pos.x += Math.cos(car.angle) * car.speed * 0.05;
+    car.pos.z += Math.sin(car.angle) * car.speed * 0.05;
+    car.pos.x = Math.max(-1000, Math.min(1000, car.pos.x));
+    car.pos.z = Math.max(-1000, Math.min(1000, car.pos.z));
+    
+    player.pos.copy(car.pos);
+    if (Math.abs(car.speed) > 2 && Math.random() < 0.2) playEngine();
+  } else {
+    // WALKING
+    player.vel.x += ix * player.accel;
+    player.vel.z += iy * player.accel;
+    player.vel.x *= player.friction;
+    player.vel.z *= player.friction;
+    
+    const spd = Math.hypot(player.vel.x, player.vel.z);
+    if (spd > player.maxSpeed) {
+      player.vel.x = player.vel.x/spd * player.maxSpeed;
+      player.vel.z = player.vel.z/spd * player.maxSpeed;
+    }
+    
+    player.pos.x += player.vel.x * 0.05;
+    player.pos.z += player.vel.z * 0.05;
+    player.pos.x = Math.max(-1000, Math.min(1000, player.pos.x));
+    player.pos.z = Math.max(-1000, Math.min(1000, player.pos.z));
+    
+    if (spd > 0.5) {
+      player.angle = Math.atan2(player.vel.z, player.vel.x);
+    }
+  }
+
+  // Update Player Mesh
+  playerMesh.position.copy(player.pos);
+  playerMesh.rotation.y = -player.angle + Math.PI/2; // Adjust for cylinder orientation
+  playerMesh.visible = !player.inCar;
+
+  // NPCs
+  for (const n of npcs) {
+    n.wanderTimer--;
+    if (n.wanderTimer <= 0) {
+      n.angle = Math.random()*Math.PI*2;
+      n.wanderTimer = 60 + Math.random()*120;
+    }
+    n.pos.x += Math.cos(n.angle) * n.maxSpeed * 0.02;
+    n.pos.z += Math.sin(n.angle) * n.maxSpeed * 0.02;
+    n.pos.x = Math.max(-1000, Math.min(1000, n.pos.x));
+    n.pos.z = Math.max(-1000, Math.min(1000, n.pos.z));
+    
+    n.mesh.position.copy(n.pos);
+    n.mesh.rotation.y = -n.angle + Math.PI/2;
+  }
+
+  // NPC Cars
+  for (const car of cars) {
+    if (car.driver === 'player') {
+      car.mesh.position.copy(car.pos);
+      car.mesh.rotation.y = -car.angle;
+      continue;
+    }
+    
+    if (Math.random() < 0.02) car.angle += (Math.random()-0.5) * 0.2;
+    const targetSpeed = 15;
+    car.speed += (targetSpeed - car.speed) * 0.02;
+    car.pos.x += Math.cos(car.angle) * car.speed * 0.02;
+    car.pos.z += Math.sin(car.angle) * car.speed * 0.02;
+    
+    if (car.pos.x < -1000 || car.pos.x > 1000) { car.angle = Math.PI - car.angle; car.pos.x = Math.max(-1000, Math.min(1000, car.pos.x)); }
+    if (car.pos.z < -1000 || car.pos.z > 1000) { car.angle = -car.angle; car.pos.z = Math.max(-1000, Math.min(1000, car.pos.z)); }
+    
+    car.mesh.position.copy(car.pos);
+    car.mesh.rotation.y = -car.angle;
+    
+    // Hit player
+    if (!player.inCar && car.pos.distanceTo(player.pos) < 5 && car.speed > 5) {
+      player.health -= 15;
+      player.vel.x += (player.pos.x - car.pos.x) * 2;
+      player.vel.z += (player.pos.z - car.pos.z) * 2;
+      playHit();
+    }
+  }
+
+  // POLICE
+  if (player.wanted > 0) {
+    const desired = player.wanted * 2;
+    while (cops.length < desired) spawnCop();
+    if (cops.length > desired + 2) {
+      const removed = cops.splice(0, cops.length - (desired + 2));
+      removed.forEach(c => scene.remove(c.mesh));
+    }
+    sirenTimer--;
+    if (sirenTimer <= 0 && cops.length > 0) { playSiren(); sirenTimer = 90; }
+  } else {
+    cops.forEach(c => scene.remove(c.mesh));
+    cops.length = 0;
+  }
+
+  for (let i = cops.length-1; i >= 0; i--) {
+    const cop = cops[i];
+    const dx = player.pos.x - cop.pos.x, dz = player.pos.z - cop.pos.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    cop.angle = Math.atan2(dz, dx);
+    
+    if (dist > 40) {
+      cop.pos.x += dx/dist * cop.maxSpeed * 0.02;
+      cop.pos.z += dz/dist * cop.maxSpeed * 0.02;
+    }
+    
+    cop.mesh.position.copy(cop.pos);
+    cop.mesh.rotation.y = -cop.angle + Math.PI/2;
+    
+    cop.shootCooldown--;
+    if (cop.shootCooldown <= 0 && dist < 80) {
+      cop.shootCooldown = 60 + Math.random()*40;
+      const spread = (Math.random()-0.5) * 0.3;
+      const a = cop.angle + spread;
+      const dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+      
+      const bulletMesh = new THREE.Mesh(new THREE.SphereGeometry(0.4, 8, 8), new THREE.MeshBasicMaterial({ color: 0xf66 }));
+      bulletMesh.position.copy(cop.pos).addScaledVector(dir, 3);
+      scene.add(bulletMesh);
+      bullets.push({ mesh: bulletMesh, pos: bulletMesh.position.clone(), vel: dir.multiplyScalar(35), life: 60, friendly: false });
+      playTone(200, 0.06, 'square', 0.05);
+    }
+    
+    if (cop.health <= 0) {
+      scene.remove(cop.mesh);
+      cops.splice(i, 1);
+      player.cash += 100;
+      player.wanted = Math.max(0, player.wanted - 1);
+    }
+  }
+
+  // BULLETS
+  for (let i = bullets.length-1; i >= 0; i--) {
+    const b = bullets[i];
+    b.pos.addScaledVector(b.vel, 0.02);
+    b.mesh.position.copy(b.pos);
+    b.life--;
+    
+    let hit = false;
+    
+    if (b.friendly) {
+      for (const n of npcs) {
+        if (n.pos.distanceTo(b.pos) < n.radius + 0.5) {
+          n.health -= 34;
+          if (n.health <= 0) {
+            player.wanted = Math.min(5, player.wanted + 1);
+            player.cash += 50;
+            scene.remove(n.mesh);
+            npcs.splice(npcs.indexOf(n), 1);
+            spawnNPC();
+          }
+          hit = true; break;
+        }
+      }
+      if (!hit) for (const cop of cops) {
+        if (cop.pos.distanceTo(b.pos) < cop.radius + 0.5) {
+          cop.health -= 34;
+          playHit();
+          hit = true; break;
+        }
+      }
+    } else {
+      if (!player.inCar && player.pos.distanceTo(b.pos) < player.radius + 0.5) {
+        player.health -= 8; playHit(); hit = true;
+      } else if (player.inCar && player.inCar.pos.distanceTo(b.pos) < player.inCar.radius + 0.5) {
+        player.health -= 4; hit = true;
+      }
+    }
+    
+    if (hit || b.life <= 0) {
+      scene.remove(b.mesh);
+      bullets.splice(i, 1);
+    }
+  }
+
+  // Mission
+  if (mission.active && player.pos.distanceTo(mission.pos) < 8) {
+    player.cash += 200;
+    player.health = Math.min(100, player.health + 20);
+    playPickup();
+    
+    const newPos = getRandomPos();
+    mission.pos.copy(newPos);
+    mission.pos.y = 0;
+    missionMesh.position.copy(mission.pos);
+    missionMesh.position.y = 5;
+  }
+
+  // Health/Wanted decay
+  if (player.wanted > 0 && Math.random() < 0.0005) player.wanted--;
+
+  // Camera follow
+  const targetPos = (player.inCar ? player.inCar.pos : player.pos).clone();
+  const camOffset = new THREE.Vector3(0, cameraHeight, cameraDistance);
+  camOffset.applyAxisAngle(new THREE.Vector3(1,0,0), THREE.MathUtils.degToRad(cameraAngle - 90));
+  
+  const idealCamPos = targetPos.clone().add(camOffset);
+  camera.position.lerp(idealCamPos, 0.1);
+  camera.lookAt(targetPos);
+
+  // HUD
+  document.getElementById('cash').textContent = player.cash;
+  const health = Math.max(0, player.health);
+  document.getElementById('barFill').style.width = health + '%';
+  document.getElementById('stars').textContent = '★'.repeat(player.wanted) + '☆'.repeat(5-player.wanted);
+
+  if (player.health <= 0 && document.getElementById('gameOver').style.display !== 'flex') {
+    document.getElementById('gameOver').style.display = 'flex';
+    document.getElementById('finalCash').textContent = player.cash;
+  }
+}
+
+// ==================== LOOP ====================
+function loop() {
+  if (player.health > 0) update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+
+// Restart logic
+document.getElementById('restartBtn').addEventListener('click', () => location.reload());
+
+// Resume audio on interaction
+document.addEventListener('click', () => { if (actx.state === 'suspended') actx.resume(); }, { once: true });
+document.addEventListener('touchstart', () => { if (actx.state === 'suspended') actx.resume(); }, { once: true });
+</script>
+</body>
+</html>
